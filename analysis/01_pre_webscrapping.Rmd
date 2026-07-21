@@ -1,0 +1,115 @@
+---
+title: "Test des sources et du webscrapping"
+output: github_document
+date: "2026-07-16"
+---
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE)
+```
+
+## Test de politesse : que nous autorisent le site proballers ?
+
+```{r}
+library(polite)
+library(rvest)
+library(tidyverse)
+
+mail <- "omnidataanalysis@gmail.com"
+
+session_pb <- bow(
+  url = "https://www.proballers.com/fr/basketball/ligue/1/france-betclic-elite",
+  user_agent = "Hugo Mayca - projet d'analyse Betclic Elite (contact : omnidataanalysis@gmail.com)",
+  delay = 10
+)
+session_pb   # affiche ce que robots.txt permet
+
+bow(
+  url = "https://www.proballers.com/fr/basketball/ligue/1/france-betclic-elite/joueurs",
+  user_agent = "Hugo Mayca - projet d'analyse Betclic Elite"
+)
+
+resp <- httr::GET(
+  "https://www.proballers.com/fr/basketball/ligue/1/france-betclic-elite/joueurs",
+  httr::user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+)
+httr::status_code(resp)
+
+```
+Le site Proballers n'a pas marché. Marqué Scrappable, mais error 403 lors de l'essai du scrapping. On va regarder le site de la LNB maintenant.
+
+## Test de scrapping avec la LNB
+
+```{r, include= FALSE}
+session_lnb <- bow(
+  url = "https://lnb.fr",
+  user_agent = "Hugo Mayca - projet d'analyse Betclic Elite (contact : omnidataanalysis@gmail.com)",
+  delay = 10
+)
+session_lnb
+
+page_stats <- session_lnb |>
+  nod(path = "/fr/stats-centre") |>
+  scrape()
+
+page_stats |> html_table()
+
+```
+
+```{r, include= FALSE}
+
+library(jsonlite)
+
+compet <- fromJSON("https://api-prod.lnb.fr/competition/getMainCompetition?year=2025")
+str(compet, max.level = 2)
+
+data <- compet$data
+
+data
+
+external_id <- data |>
+  filter(competition_name == "Betclic ÉLITE") |>
+  pull(external_id)
+```
+
+En ayant fouillé dans la page HTML de la LNB, j'obtiens les différents get et l'adresse API dont j'ai besoin pour accéder à l'API. Avec cette fonction, je récupère l'id pour la compétition "BetClic Elite". A noter qu'il y a également la PRO B et les espoirs des deux championnats. 
+
+Par contre, le competition_id n'est pas la variable nécessaire pour accéder au championnat désiré. Dans le payload d'un POST de la page HTML, on trouve competitionexternalid = 302. Il ne faut donc pas utiliser competition_id mais external_id. Je l'ai changé directement dans le code.
+
+Maintenant on va essayer de faire une requête JSON pour avoir un POST
+
+```{r,include=FALSE}
+
+library(httr2)
+
+requete_donnees_joueurs_betclic <- request("https://api-prod.lnb.fr/altrstats/getPersonCriterion") |> 
+  req_body_json(list(
+    competitionExternalId = external_id,
+    year = "2025",
+    criterion = "sReboundsTotal",
+    format = "average"
+  )) |> 
+req_perform() |> 
+resp_body_json(simplifyVector = T)
+
+str(requete_donnees_joueurs_betclic, max.level = 2)
+
+donnees_joueurs_betclic <- requete_donnees_joueurs_betclic$data
+
+donnees_joueurs_betclic
+
+saveRDS(donnees_joueurs_betclic, "data/donnees_joueurs_2025.rds")
+
+```
+La requête marche bien et j'obtiens les données pour les meilleurs rebondeurs de la ligue. J'obtiens même toutes les stats sur ces joueurs là.
+
+Maintenant, je regarde si les différentes variables présentes et à la qualité des données dans l'ensemble, puis on s'attaquera petit à petit à des stats descriptives. J'enregistre déjà cette base de données.
+
+```{r, include=FALSE}
+
+nom_variable <- test_leaders_data |> 
+colnames()
+
+nom_variable
+
+```
+
