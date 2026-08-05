@@ -1,0 +1,151 @@
+---
+title: "construction_indice"
+author: "Hugo Mayca"
+date: "`r Sys.Date()`"
+output: github_document
+---
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE)
+```
+
+```{r librairies, include=FALSE}
+library(tidyverse)
+library(lubridate)
+```
+
+```{r chargement, include=FALSE}
+box_scores_propres <- readRDS("analysis/data/boxscores_propres_2025.rds")
+```
+
+```{r construction de l'indice, include = FALSE}
+library(dplyr)
+
+# PARAMÈTRES (calibrables en v2)
+theta <- 0.5   # part de création attribuée au passeur
+phi   <- 0.5   # part de possession déniée par un contre
+gamma <- 0.5   # concavité de l'adversité
+
+# =========================================================================
+# BLOC 1 — Efficiences par équipe et par match (rho_o, rho_d) + identité
+# =========================================================================
+eff_equipe <- box_scores_propres |>
+  group_by(match_id, cote, entityId) |>
+  summarise(
+    pts  = sum(points, na.rm = TRUE),
+    fga  = sum(pointsTwoAttempted + pointsThreeAttempted, na.rm = TRUE),
+    fta  = sum(freeThrowsAttempted, na.rm = TRUE),
+    to   = sum(turnovers, na.rm = TRUE),
+    oreb = sum(reboundsOffensive, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  mutate(poss = fga + 0.44 * fta + to - oreb,
+         ppp  = pts / poss)
+
+# rho_o (ton PPP), rho_d (PPP adverse) + identité de l'adversaire, par match
+eff_match <- eff_equipe |>
+  group_by(match_id) |>
+  mutate(rho_o       = ppp,
+         rho_d       = rev(ppp),
+         adversaire  = rev(entityId)) |>
+  ungroup() |>
+  select(match_id, cote, entityId, rho_o, rho_d, adversaire)
+
+# =========================================================================
+# BLOC 2 — Force saison de chaque équipe (pour l'adversité)
+# =========================================================================
+force_equipe <- eff_equipe |>
+  group_by(match_id) |>
+  mutate(pts_enc = rev(pts), poss_adv = rev(poss)) |>
+  ungroup() |>
+  group_by(entityId) |>
+  summarise(
+    off_eff = sum(pts)     / sum(poss),       # attaque de l'équipe
+    def_eff = sum(pts_enc) / sum(poss_adv),   # défense (pts concédés / poss adverses)
+    .groups = "drop"
+  )
+
+moy_off <- mean(force_equipe$off_eff)
+moy_def <- mean(force_equipe$def_eff)
+
+# coefficients d'adversité : on regarde la FORCE DE L'ADVERSAIRE
+adversite <- force_equipe |>
+  transmute(
+    adversaire = entityId,
+    a_off = (def_eff / moy_def)^gamma,   # tes points valent plus vs bonne défense
+    a_def = (off_eff / moy_off)^gamma    # tes stats déf valent plus vs bonne attaque
+  )
+
+# =========================================================================
+# BLOC 3 — |> final : Berri + passes + contres + adversité
+# =========================================================================
+indice <- box_scores_propres |>
+  left_join(eff_match, by = c("match_id", "cote", "entityId")) |>
+  left_join(adversite, by = "adversaire") |>
+  mutate(
+    fgm = pointsTwoMade + pointsThreeMade,
+    fga = pointsTwoAttempted + pointsThreeAttempted,
+
+    val_off = (
+        points
+      - rho_o * (fga - fgm)
+      - 0.44 * rho_o * (freeThrowsAttempted - freeThrowsMade)
+      + rho_o * reboundsOffensive
+      - rho_o * turnovers
+      + theta * rho_o * assists
+    ) * a_off,
+
+    val_def = (
+        rho_d * reboundsDefensive
+      + rho_d * steals
+      + phi * rho_d * blocks
+    ) * a_def,
+
+    val_brute = val_off + val_def,
+    indice_v1 = (val_brute / minutes_num) * 30   # normalisé, base 30 min
+  )
+
+# =========================================================================
+# BLOC 4 — Contrôle de validité (à la Berri)
+# =========================================================================
+# la somme des valeurs individuelles doit corréler avec la marge au score
+indice |>
+  group_by(match_id, cote) |>
+  summarise(somme_val = sum(val_brute, na.rm = TRUE),
+            pts = sum(points, na.rm = TRUE), .groups = "drop") |>
+  group_by(match_id) |>
+  mutate(marge = pts - rev(pts)) |>
+  ungroup() |>
+  summarise(correlation = cor(somme_val, marge, use = "complete.obs"))
+
+classement_saison <- indice |>
+  group_by(personName, entityId) |>
+  summarise(
+    n_matchs   = n(),
+    indice_moy = mean(val_brute, na.rm = TRUE),
+    indice_tot = sum(val_brute, na.rm = TRUE),
+    min_moy    = mean(minutes_num, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  filter(n_matchs >= 10) |>          # seuil d'éligibilité saison
+  arrange(desc(indice_moy))
+
+classement_saison |> slice_head(n = 20)
+```
+
+summary(eff_equipe$ppp)
+```{r test sur l'indice, include = FALSE}
+
+test_indice <- indice |> 
+  filter(minutes_num > 5) |> 
+  select(personName, indice_v1) |> 
+  slice_max(indice_v1, n=15)
+
+test_indice
+
+
+indice |> filter(minutes_num > 5) |>
+  slice_max(val_brute, n = 15) |>
+  select(personName, val_brute, minutes_num, points, assists)
+
+indice
+```

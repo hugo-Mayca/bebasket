@@ -102,14 +102,213 @@ saveRDS(donnees_joueurs_betclic, "data/donnees_joueurs_2025.rds")
 ```
 La requête marche bien et j'obtiens les données pour les meilleurs rebondeurs de la ligue. J'obtiens même toutes les stats sur ces joueurs là.
 
-Maintenant, je regarde si les différentes variables présentes et à la qualité des données dans l'ensemble, puis on s'attaquera petit à petit à des stats descriptives. J'enregistre déjà cette base de données.
+Maintenant, je regarde si les différentes variables présentes et à la qualité des données dans l'ensemble, puis on s'attaquera petit à petit à des stats descriptives. J'enregistre déjà cette base de données. Il faut aussi que je récupère les box score et le calendrier pour pouvoir faire un indice de difficulté.
 
 ```{r, include=FALSE}
 
-nom_variable <- test_leaders_data |> 
-colnames()
+calendar_url <- "https://api-prod.lnb.fr/match/getCalendar"
+get_match_details_url <- "https://api-prod.lnb.fr/match/getMatchDetails/53069d6d-6715-11f0-a68a-9ffadebc148f"
+box_score_test_url <- "https://embed-api.eui.connect.sportradar.com/v1/embed/12/fixture_detail?fixtureId=53c34cce-6715-11f0-8149-9ffadebc148f"
 
-nom_variable
 
+```
+L'API du calendrier marche en POST et limite le nombre de requête d'un coup. On passe par une boucle pour récupérer tous les matchs de la saison 2025-2025, puis on enregistre les données.
+```{r recuperation du calendrier, eval=FALSE}
+library(purrr)
+
+recuperer_calendrier <- function(debut, fin) {
+  request("https://api-prod.lnb.fr/match/getCalendar") |>
+    req_body_json(list(
+      competition_external_id = 0,
+      year = 2025,
+      division_external_id = 1,
+      start_date = as.character(debut),
+      end_date   = as.character(fin)
+    )) |>
+    req_perform() |>
+    resp_body_json(simplifyVector = TRUE)
+}
+
+# les premiers jours de chaque mois de la saison
+debuts <- seq(as.Date("2025-09-01"), as.Date("2026-06-01"), by = "month")
+fins   <- seq(as.Date("2025-10-01"), as.Date("2026-07-01"), by = "month") - 1
+
+calendrier_complet <- map2(debuts, fins, \(d, f) {
+  Sys.sleep(1)              # politesse : une seconde entre deux requêtes
+  recuperer_calendrier(d, f)$data
+})
+
+length(calendrier_complet)              # 10 mois
+map_int(calendrier_complet, length)     # nombre de journées par mois
+
+str(calendrier_complet[[1]], max.level = 2)
+dim(calendrier_complet[[1]])     # lignes × colonnes
+names(calendrier_complet[[1]])
+
+names(calendrier_complet[[1]])
+
+# 1. empiler les 10 mois
+journees <- bind_rows(calendrier_complet)
+dim(journees)
+
+# 2. déplier la colonne-liste : une ligne par match
+matchs <- journees |> unnest(data)   # ← adapte au nom réel de la colonne
+
+
+saveRDS(matchs, "data/calendrier_2025.rds") # ENregistrement des données
+
+```
+
+Il faudra que je charge les données la prochaine fois que je l'utilise. Maintenant on passe à l'obtention des box scores.
+
+```{r Chargement Box Scores, include=FALSE}
+
+recuperer_boxscore <- function(fixture_id) {
+  url <- paste0("https://embed-api.eui.connect.sportradar.com/v1/embed/12/fixture_detail?fixtureId=", fixture_id)
+  fromJSON(url)
+}
+
+# à lancer une seule fois, puis saveRDS
+box_scores <- matchs$match_id |>
+  head(3) |>                      # ← teste sur 3 matchs d'abord !
+  map(\(id) { Sys.sleep(1); recuperer_boxscore(id) })
+
+bs <- box_scores[[1]]$data$statistics$data$base
+str(bs, max.level = 2)
+names(bs)
+
+home <- box_scores[[1]]$data$statistics$data$base$home$persons$rows[[1]]
+names(home)
+str(home, max.level = 2)
+
+names(home$statistics)
+
+home$statistics[1, ] |> t()   # transposé : plus lisible pour une seule observation
+
+stats_num <- home$statistics |> 
+  mutate(across(-minutes, as.numeric))
+
+library(lubridate)
+duration("PT16M47S") |> as.numeric("minutes")   # → 16.783
+
+```
+Les box scores sont obtenus. Il reste un peu de nettoyage à faire ainsi qu'à sauvegarder les données. On test sur 3 matchs l'ensemble des données ainsi que le nettoyage avant de passer à l'intégralité de la saison (279 matchs).
+
+```{r, include=FALSE}
+
+extraire_equipe <- function(equipe, cote) {
+  # equipe : box_scores[[i]]$data$statistics$data$base$home (ou $away)
+  # cote   : "home" ou "away", qu'on ajoute comme colonne
+
+  rows <- equipe$persons$rows[[1]]   # le data.frame des joueurs
+
+  bind_cols(
+    # colonnes d'identité qu'on garde
+    rows |> select(personId, personName, position, starter, participated),
+    # le data.frame de stats imbriqué, déplié à côté
+    rows$statistics
+  ) |>
+mutate(
+  across(-c(personId, personName, position, starter, participated, minutes), as.numeric),
+  minutes_num = as.numeric(duration(minutes), "minutes"),
+  cote = cote)
+}
+
+extraire_match <- function(box, match_id) {
+  base <- box$data$statistics$data$base
+
+  bind_rows(
+    extraire_equipe(base$home, "home"),
+    extraire_equipe(base$away, "away")
+  ) |>
+    mutate(match_id = match_id, .before = 1)   # clé du match, en première colonne
+}
+
+test <- extraire_match(box_scores[[1]], matchs$match_id[1])
+
+glimpse(test)
+nrow(test)          # ~24-30 joueurs (deux équipes)
+summary(test$minutes_num)   # les minutes ont-elles l'air correctes ?
+sum(test$plusMinus, na.rm = TRUE)   # doit être ~0 : les +/- des deux équipes se compensent
+
+length(box_scores[[1]]$data$statistics$data$base$home$persons$rows)
+
+```
+Le nettoyage et le test se sont bien passés, on passe aux 279 matchs.
+
+```{r Construction de la base de données avec tous les Box Scores, include = FALSE}
+
+library(purrr)
+library(jsonlite)
+
+recuperer_boxscore <- function(fixture_id) {
+  url <- paste0(
+    "https://embed-api.eui.connect.sportradar.com/v1/embed/12/fixture_detail?fixtureId=",
+    fixture_id
+  )
+  fromJSON(url)
+}
+
+# ~5 min avec la pause. À lancer UNE fois.
+box_scores_bruts <- matchs$match_id |>
+  map(\(id) {
+    Sys.sleep(1)
+    possibly(recuperer_boxscore, otherwise = NULL)(id)
+  }, .progress = TRUE)
+
+saveRDS(box_scores_bruts, "data/boxscores_bruts_2025.rds")
+
+
+library(dplyr)
+
+# indices des matchs effectivement récupérés
+ok <- !map_lgl(box_scores_bruts, is.null)
+
+box_scores_propres <- map2(
+  box_scores_bruts[ok],
+  matchs$match_id[ok],
+  possibly(extraire_match, otherwise = NULL)
+) |>
+  list_rbind()
+
+glimpse(box_scores_propres)
+
+unique(box_scores_propres$participated)
+
+# combien de matchs et de joueurs au total ?
+n_distinct(box_scores_propres$match_id)   # proche de 279 ?
+nrow(box_scores_propres)                   # ~279 × 25 ≈ 7000 lignes
+
+# tous les matchs ont-ils bien 2 équipes et un effectif plausible ?
+box_scores_propres |>
+  count(match_id) |>
+  summarise(min = min(n), med = median(n), max = max(n))
+# min anormalement bas = feuille incomplète ; max trop haut = doublon
+
+# la somme des plusMinus par match doit avoisiner 0
+box_scores_propres |>
+  group_by(match_id) |>
+  summarise(somme_pm = sum(plusMinus, na.rm = TRUE)) |>
+  count(ok = abs(somme_pm) < 1)
+# idéalement tous en TRUE
+
+test_plus_minus <- box_scores_propres |> 
+  group_by(match_id) |> 
+  summarise(somme_pm = sum(plusMinus, na.rm = TRUE)) |>
+  filter(abs(somme_pm) >1)
+
+matchs |> filter(match_id %in% test_plus_minus$match_id) |> 
+    select(match_date, phase_name, score_description, match_status)
+
+
+test_2 <- box_scores_propres |> 
+  filter(match_id == "76891286-9655-11f0-8d78-d5d03ac5b7b9") 
+
+test_2_sum <- test_2 |> 
+  summarise(total = sum(plusMinus))
+
+# combien de matchs perdus en route ?
+sum(!ok)                                   # NULL au scraping
+n_distinct(matchs$match_id) - n_distinct(box_scores_propres$match_id)
 ```
 
