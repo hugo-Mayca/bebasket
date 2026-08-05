@@ -5,10 +5,9 @@ saison 2025-2026
 # Indicateur de note pour les joueurs de Betclic Elite
 
 Le but de ce projet est de créer un indicateur similaire à celui de
-InStat pour BeBasket. Pour cela, on va utiliser les données de
-ProBallers et créer une première version d’un indicateur pour les
-joueurs de Betclic Elite. Le but est que cet indicateur soit automatisé
-et robuste.
+InStat pour BeBasket. Pour cela, on va utiliser les données de la LNB et
+créer une première version d’un indicateur pour les joueurs de Betclic
+Elite. Le but est que cet indicateur soit automatisé et robuste.
 
 Nous avons utilisé les données de la LNB, disponible via leur API. Nous
 avons récupéré les Box-Scores de tous les matchs de la saison et avons
